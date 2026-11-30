@@ -1,0 +1,84 @@
+name: LF16 exact staging submission validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Johnny-Kao/lisflood-code
+          ref: 87a020648c27bcff44e6c85e18e1ccc329a8e14c
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-update-conda: true
+          python-version: '3.12'
+          miniforge-version: latest
+      - name: Check exact submission
+        run: |
+          test "$(git rev-parse HEAD)" = "87a020648c27bcff44e6c85e18e1ccc329a8e14c"
+          git log -2 --oneline
+          test "$(git rev-list --count 05a2f58bfd986e33086d52c0947bcff6f452f62b..HEAD)" = "2"
+          git diff --check 05a2f58bfd986e33086d52c0947bcff6f452f62b HEAD
+      - name: Upstream dependencies
+        shell: bash -el {0}
+        run: |
+          conda info
+          conda install -y -c conda-forge gcc=12.1.0
+          conda install -y -c conda-forge gdal pcraster
+          pip install -r requirements.txt
+          pip install .
+          pip install pytest pytest-cov
+          gdal-config --version
+          python -c "from osgeo import gdal; print(gdal.__version__)"
+          conda list
+      - name: Run unmodified upstream pytest
+        shell: bash -el {0}
+        run: pytest -m "slow or not slow" tests/test_results.py tests/test_latlon.py tests/test_water_abstraction.py
+  full:
+    needs: focused
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        python-version: ['3.10', '3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Johnny-Kao/lisflood-code
+          ref: 87a020648c27bcff44e6c85e18e1ccc329a8e14c
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-update-conda: true
+          python-version: ${{ matrix.python-version }}
+          miniforge-version: latest
+      - name: Check exact submission
+        run: |
+          test "$(git rev-parse HEAD)" = "87a020648c27bcff44e6c85e18e1ccc329a8e14c"
+          git log -2 --oneline
+          test "$(git rev-list --count 05a2f58bfd986e33086d52c0947bcff6f452f62b..HEAD)" = "2"
+          git diff --check 05a2f58bfd986e33086d52c0947bcff6f452f62b HEAD
+      - name: Upstream dependencies
+        shell: bash -el {0}
+        run: |
+          conda info
+          conda install -y -c conda-forge gcc=12.1.0
+          conda install -y -c conda-forge gdal pcraster
+          pip install -r requirements.txt
+          pip install .
+          pip install pytest pytest-cov
+          gdal-config --version
+          python -c "from osgeo import gdal; print(gdal.__version__)"
+          conda list
+      - name: Run unmodified upstream pytest
+        shell: bash -el {0}
+        run: pytest -m "slow or not slow"
