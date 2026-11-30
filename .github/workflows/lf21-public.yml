@@ -1,0 +1,57 @@
+name: LF21 public JRC grid evidence
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-grid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - domain: EFASv6
+            base: https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/CEMS-EFAS/LISFLOOD_static_and_parameter_maps_for_EFAS/v.2.0.0_OS-LISFLOOD-v5.x
+            template: Main/template.nc
+            catchments: EFASv6.0_intercatchments/EFASv6_calibrated_regionalized_intercatchments.nc
+            settings: EFASv6.0_OSLISFLOOD_settings/run_coldstart.xml
+          - domain: GloFASv5
+            base: https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/CEMS-GLOFAS/LISFLOOD_static_and_parameter_maps_for_GloFAS/v2.1.1_OS-LISFLOOD-v5.x
+            template: Main/template_Global_03min.nc
+            catchments: GloFASv5.0_intercatchments/GloFASv5_calibrated_regionalized_intercatchments.nc
+            settings: GloFASv5.0_OSLISFLOOD_settings/GloFASv5_coldstart.xml
+    env:
+      DOMAIN: ${{ matrix.domain }}
+      BASE: ${{ matrix.base }}
+      TEMPLATE: ${{ matrix.template }}
+      CATCHMENTS: ${{ matrix.catchments }}
+      SETTINGS: ${{ matrix.settings }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ec-jrc/lisflood-code
+          ref: 05a2f58bfd986e33086d52c0947bcff6f452f62b
+          path: upstream
+          sparse-checkout: src/lisflood/global_modules
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy==2.2.6 netCDF4
+      - name: Download public JRC static data (no production access)
+        run: |
+          curl -fLsS --retry 2 --max-time 150 --max-filesize 120000000 "$BASE/$TEMPLATE" -o template.nc
+          curl -fLsS --retry 2 --max-time 150 --max-filesize 120000000 "$BASE/$CATCHMENTS" -o intercatchments.nc
+          curl -fLsS --retry 2 --max-time 60 --max-filesize 1000000 "$BASE/$SETTINGS" -o settings.xml
+          sha256sum template.nc intercatchments.nc settings.xml
+      - run: |
+          git -C upstream rev-parse HEAD
+          /usr/bin/time -v python research/lf21_public.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lf21-public-${{ matrix.domain }}
+          path: lf21-public.json
+          if-no-files-found: warn
