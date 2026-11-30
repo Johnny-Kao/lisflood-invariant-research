@@ -1,0 +1,52 @@
+name: LF21 configured static fields and precut control
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fields:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - domain: EFASv6
+            base: https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/CEMS-EFAS/LISFLOOD_static_and_parameter_maps_for_EFAS/v.2.0.0_OS-LISFLOOD-v5.x/Catchments_morphology_and_river_network
+            elvstd: elvstd.nc
+            ldd: ldd.nc
+          - domain: GloFASv5
+            base: https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/CEMS-GLOFAS/LISFLOOD_static_and_parameter_maps_for_GloFAS/v2.1.1_OS-LISFLOOD-v5.x/Catchments_morphology_and_river_network
+            elvstd: elvstd_Global_03min.nc
+            ldd: ldd_repaired.nc
+    env:
+      DOMAIN: ${{ matrix.domain }}
+      BASE: ${{ matrix.base }}
+      ELVSTD: ${{ matrix.elvstd }}
+      LDD: ${{ matrix.ldd }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ec-jrc/lisflood-code
+          ref: 05a2f58bfd986e33086d52c0947bcff6f452f62b
+          path: upstream
+          sparse-checkout: src/lisflood/global_modules
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy==2.2.6 netCDF4
+      - name: Download configured topography and drainage direction from public JRC archive
+        run: |
+          curl -fLsS --retry 2 --max-time 150 --max-filesize 120000000 "$BASE/$ELVSTD" -o elvstd.nc
+          curl -fLsS --retry 2 --max-time 150 --max-filesize 120000000 "$BASE/$LDD" -o ldd.nc
+      - run: |
+          git -C upstream rev-parse HEAD
+          /usr/bin/time -v python research/lf21_fields.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lf21-fields-${{ matrix.domain }}
+          path: lf21-fields.json
+          if-no-files-found: warn
