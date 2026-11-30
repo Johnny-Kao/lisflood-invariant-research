@@ -1,0 +1,63 @@
+name: LF15 LF16 LF17 native invariant screening
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: etrs6h
+            test: tests/test_results.py::TestCatch::test_output_6h
+          - case: etrsdaily
+            test: tests/test_results.py::TestCatch::test_output_daily
+          - case: latlon
+            test: tests/test_latlon.py::TestLatLonShort::test_lat_lon_short
+    env:
+      NUMBA_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+      TEST_CASE: ${{ matrix.test }}
+      RESULT: ${{ github.workspace }}/${{ matrix.case }}.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ec-jrc/lisflood-code
+          ref: 05a2f58bfd986e33086d52c0947bcff6f452f62b
+          path: upstream
+          sparse-checkout: |
+            src
+            bin
+            tests
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-update-conda: true
+          python-version: '3.12'
+          miniforge-version: latest
+      - name: Native environment
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          conda install -y -c conda-forge gcc=12.1.0 gdal pcraster
+          pip install -r requirements.txt
+          pip install .
+          pip install pytest pytest-cov
+          git rev-parse HEAD
+          conda list
+      - name: Unmodified official fixture and invariant measurements
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          export PYTHONPATH="$PWD/src"
+          /usr/bin/time -v python "$GITHUB_WORKSPACE/research/lf151617_native.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lf151617-${{ matrix.case }}
+          path: '*.json'
+          if-no-files-found: warn
