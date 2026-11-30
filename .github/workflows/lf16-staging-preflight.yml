@@ -1,0 +1,84 @@
+name: LF16 staging reference preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: red
+            tests: tests/test_results.py::TestCatch::test_output_daily
+          - group: etrs
+            tests: tests/test_results.py
+          - group: latlon
+            tests: tests/test_latlon.py
+          - group: other
+            tests: tests/ --ignore=tests/test_results.py --ignore=tests/test_latlon.py
+    env:
+      NUMBA_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+      REF_ARTIFACT_DIR: ${{ github.workspace }}/reference-output
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Johnny-Kao/lisflood-code
+          ref: 08a8a3f1407e37c34613463042d44c0b4f37b4e2
+          path: staging
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-update-conda: true
+          python-version: '3.12'
+          miniforge-version: latest
+      - name: Upstream native environment
+        shell: bash -el {0}
+        working-directory: staging
+        run: |
+          git rev-parse HEAD
+          git log -2 --oneline
+          git diff --check 05a2f58bfd986e33086d52c0947bcff6f452f62b HEAD
+          conda install -y -c conda-forge gcc=12.1.0
+          conda install -y -c conda-forge gdal pcraster
+          pip install -r requirements.txt
+          pip install .
+          pip install pytest pytest-cov
+          gdal-config --version
+          python -c "from osgeo import gdal; print(gdal.__version__)"
+          conda list
+      - name: RED on original product code with staged regression
+        if: matrix.group == 'red'
+        shell: bash -el {0}
+        working-directory: staging
+        run: |
+          export PYTHONPATH="$PWD/src:$PWD"
+          git show 05a2f58bfd986e33086d52c0947bcff6f452f62b:src/lisflood/hydrological_modules/waterabstraction.py > src/lisflood/hydrological_modules/waterabstraction.py
+          set +e
+          pytest --tb=short ${{ matrix.tests }} > "$GITHUB_WORKSPACE/red.log" 2>&1
+          rc=$?
+          set -e
+          tail -100 "$GITHUB_WORKSPACE/red.log"
+          test "$rc" -eq 1
+          grep -q 'check_irrigation_allocation\|fill_b\|in check' "$GITHUB_WORKSPACE/red.log"
+          grep -q 'Mismatched elements:' "$GITHUB_WORKSPACE/red.log"
+          echo LF16_STAGING_RED_CONFIRMED
+      - name: Discover stale references (diagnostic; not sign-off)
+        if: matrix.group != 'red'
+        shell: bash -el {0}
+        working-directory: staging
+        run: |
+          export PYTHONPATH="$PWD/src:$PWD"
+          python "$GITHUB_WORKSPACE/research/lf16_reference_preflight.py" ${{ matrix.tests }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lf16-preflight-${{ matrix.group }}
+          path: |
+            reference-output/
+            red.log
+          if-no-files-found: warn
