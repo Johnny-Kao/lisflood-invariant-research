@@ -1,0 +1,110 @@
+name: LF21 spatial crop deep dive
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  coordinate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ec-jrc/lisflood-code
+          ref: 05a2f58bfd986e33086d52c0947bcff6f452f62b
+          path: upstream
+          sparse-checkout: |
+            src/lisflood/global_modules
+            tests/data/LF_lat_lon_UseCase/maps/elvstd.nc
+            tests/data/LF_ETRS89_UseCase/maps/elvstd.nc
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy==2.2.6 netCDF4
+      - run: |
+          git -C upstream rev-parse HEAD
+          python -m pip freeze
+          /usr/bin/time -v python research/lf21_crop.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lf21-coordinate
+          path: lf21.json
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NUMBA_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ec-jrc/lisflood-code
+          ref: 05a2f58bfd986e33086d52c0947bcff6f452f62b
+          path: upstream
+          sparse-checkout: |
+            src
+            bin
+            tests
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-update-conda: true
+          python-version: '3.12'
+          miniforge-version: latest
+      - name: Native environment
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          conda install -y -c conda-forge gcc=12.1.0 gdal pcraster
+          pip install -r requirements.txt
+          pip install .
+          pip install pytest pytest-cov
+          conda list
+          git rev-parse HEAD
+      - name: Native crop and actual PCRaster clone oracle
+        shell: bash -el {0}
+        run: |
+          export PYTHONPATH="$PWD/upstream/src"
+          export LF21_REPORT="$PWD/lf21-native.json"
+          /usr/bin/time -v python research/lf21_crop.py --native
+      - name: Baseline native lat-lon control
+        id: baseline
+        continue-on-error: true
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          export PYTHONPATH="$PWD/src"
+          /usr/bin/time -v python -m pytest -v tests/test_latlon.py::TestLatLonShort::test_lat_lon_short
+      - name: Round-only experimental candidate native control
+        id: candidate
+        continue-on-error: true
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("src/lisflood/global_modules/add1.py")
+          s=p.read_text()
+          for axis in ("x","y"):
+              old=f"int(np.abs(maskattrs['{axis}'] - {axis}) / cell_{axis})"
+              assert s.count(old)==1
+              s=s.replace(old,f"int(round(np.abs(maskattrs['{axis}'] - {axis}) / cell_{axis}))")
+          p.write_text(s)
+          PY
+          export PYTHONPATH="$PWD/src"
+          /usr/bin/time -v python -m pytest -v tests/test_latlon.py::TestLatLonShort::test_lat_lon_short
+      - name: Report native control outcomes
+        if: always()
+        run: |
+          echo "baseline=${{ steps.baseline.outcome }} candidate=${{ steps.candidate.outcome }}"
+          test "${{ steps.baseline.outcome }}" = success && test "${{ steps.candidate.outcome }}" = success
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lf21-native
+          path: lf21-native.json
