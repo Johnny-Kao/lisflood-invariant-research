@@ -1,0 +1,72 @@
+name: LF16 paired staging reference environment
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      NUMBA_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Johnny-Kao/lisflood-code
+          ref: 08a8a3f1407e37c34613463042d44c0b4f37b4e2
+          path: staging
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-update-conda: true
+          python-version: '3.12'
+          miniforge-version: latest
+      - name: Reuse successful paired native installation
+        shell: bash -el {0}
+        working-directory: staging
+        run: |
+          conda install -y -c conda-forge gcc=12.1.0 gdal pcraster
+          pip install -r requirements.txt
+          pip install .
+          pip install pytest pytest-cov
+          conda list
+          git diff --check 05a2f58bfd986e33086d52c0947bcff6f452f62b HEAD
+      - name: Run baseline and candidate under identical environment
+        shell: bash -el {0}
+        working-directory: staging
+        run: |
+          export PYTHONPATH="$PWD/src:$PWD"
+          for mode in baseline candidate; do
+            if [ "$mode" = baseline ]; then
+              git checkout --detach 05a2f58bfd986e33086d52c0947bcff6f452f62b
+            else
+              git checkout --detach 08a8a3f1407e37c34613463042d44c0b4f37b4e2
+            fi
+            git rev-parse HEAD
+            export REF_ARTIFACT_DIR="$GITHUB_WORKSPACE/reference-pair/$mode"
+            mkdir -p "$REF_ARTIFACT_DIR"
+            set +e
+            python "$GITHUB_WORKSPACE/research/lf16_reference_pair.py" tests/test_results.py 2>&1 | tee "$REF_ARTIFACT_DIR/test.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            echo "$rc" > "$REF_ARTIFACT_DIR/exit_code.txt"
+            echo "LF16_PAIR_STATUS $mode $rc"
+          done
+          python - <<'PY'
+          import json, pathlib
+          p=pathlib.Path("../reference-pair")
+          reports={m:json.loads((p/m/"manifest.json").read_text()) for m in ("baseline","candidate")}
+          a,b=(set(reports[m]["reference_mismatches"]) for m in ("baseline","candidate"))
+          print("LF16_PAIR_DIFF",json.dumps({"baseline_only":sorted(a-b),"candidate_only":sorted(b-a),"shared":sorted(a&b),"baseline_pytest_exit":reports["baseline"]["pytest_exit"],"candidate_pytest_exit":reports["candidate"]["pytest_exit"]}))
+          # This is reference discovery, not a green submission gate.
+          assert not a and not b and all(x["pytest_exit"]==0 for x in reports.values())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lf16-reference-pair
+          path: reference-pair/
+          if-no-files-found: warn
