@@ -1,0 +1,84 @@
+name: LF16 paired native hydrological impact
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [etrs6h, etrsdaily, latlon]
+    env:
+      NUMBA_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+      CASE: ${{ matrix.case }}
+      RESULT_DIR: ${{ github.workspace }}/results
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ec-jrc/lisflood-code
+          ref: 05a2f58bfd986e33086d52c0947bcff6f452f62b
+          path: upstream
+          sparse-checkout: |
+            src
+            bin
+            tests
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-update-conda: true
+          python-version: '3.12'
+          miniforge-version: latest
+      - name: Native environment
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          conda install -y -c conda-forge gcc=12.1.0 gdal pcraster
+          pip install -r requirements.txt
+          pip install .
+          pip install pytest pytest-cov
+          conda list
+          git rev-parse HEAD
+      - name: Baseline native reference and independent allocation oracle
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          export PYTHONPATH="$PWD/src:$PWD"
+          export MODE=baseline
+          /usr/bin/time -v python "$GITHUB_WORKSPACE/research/lf16_pair.py" 2> >(tee "$RESULT_DIR-baseline-time.txt" >&2)
+      - name: Apply isolated experimental LF16 fix
+        working-directory: upstream
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("src/lisflood/hydrological_modules/waterabstraction.py")
+          s=p.read_text()
+          old="IrrigationDemandW1b = np.maximum(IrrigationWaterDemand - (self.var.WFilla - self.var.W1a.values[ivegIrrigatedPrescribed]), 0)"
+          new="IrrigationDemandW1b = np.maximum(IrrigationWaterDemand - np.maximum(self.var.WFilla - self.var.W1a.values[ivegIrrigatedPrescribed], 0), 0)"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          PY
+          git diff --check
+          git diff
+      - name: Candidate native invariant regression
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          export PYTHONPATH="$PWD/src:$PWD"
+          export MODE=candidate
+          /usr/bin/time -v python "$GITHUB_WORKSPACE/research/lf16_pair.py" 2> >(tee "$RESULT_DIR-candidate-time.txt" >&2)
+      - name: Compare state, flux and discharge trajectories
+        shell: bash -el {0}
+        run: python research/lf16_compare.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lf16-${{ matrix.case }}
+          path: |
+            results/
+            results-*-time.txt
+          if-no-files-found: warn
