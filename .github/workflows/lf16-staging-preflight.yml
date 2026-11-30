@@ -30,6 +30,7 @@ jobs:
           repository: Johnny-Kao/lisflood-code
           ref: 08a8a3f1407e37c34613463042d44c0b4f37b4e2
           path: staging
+          fetch-depth: 3
           persist-credentials: false
       - uses: conda-incubator/setup-miniconda@v3
         with:
