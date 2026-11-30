@@ -1,0 +1,71 @@
+name: T1 native catchment evidence
+on:
+  push:
+    branches: [main]
+    paths: ['research/native_snow.py', '.github/workflows/native-catchment.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  catchment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NUMBA_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ec-jrc/lisflood-code
+          ref: 05a2f58bfd986e33086d52c0947bcff6f452f62b
+          path: upstream
+          sparse-checkout: |
+            src
+            bin
+            tests
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-update-conda: true
+          python-version: '3.12'
+          miniforge-version: latest
+      - name: Install upstream native environment
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          conda install -y -c conda-forge gcc=12.1.0 gdal pcraster
+          pip install -r requirements.txt
+          pip install .
+          pip install pytest pytest-cov
+          conda list
+          git rev-parse HEAD
+      - name: Baseline native reference test and snow trigger instrumentation
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          export PYTHONPATH="$PWD/src"
+          export SNOW_STATS="$GITHUB_WORKSPACE/baseline-snow.json"
+          /usr/bin/time -v python "$GITHUB_WORKSPACE/research/native_snow.py"
+      - name: Experimental candidate on identical official catchment
+        if: success()
+        shell: bash -el {0}
+        working-directory: upstream
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('src/lisflood/hydrological_modules/snow.py')
+          old=p.read_text()
+          needle="            self.var.SnowCoverS[i] = self.var.SnowCoverS[i] - GlacierMeltS\n            if i < 2:"
+          assert old.count(needle)==1
+          p.write_text(old.replace(needle,"            if i < 2:\n                self.var.SnowCoverS[i] = self.var.SnowCoverS[i] - GlacierMeltS"))
+          PY
+          export PYTHONPATH="$PWD/src"
+          export SNOW_STATS="$GITHUB_WORKSPACE/candidate-snow.json"
+          /usr/bin/time -v python "$GITHUB_WORKSPACE/research/native_snow.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-snow-stats
+          path: '*-snow.json'
+          if-no-files-found: warn
